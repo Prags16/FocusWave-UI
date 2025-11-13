@@ -1,92 +1,91 @@
-// src/modules/MoodFocusPlaceholder.jsx
 import React, { useEffect, useState } from "react";
-import { read } from "../utils/storage";
+import { getPoints, getStreak } from "../utils/gamify";
 
-const moodColors = {
-  very_happy: "#FFD700",
-  happy: "#FFB347",
-  neutral: "#C0C0C0",
-  sad: "#87CEFA",
-  angry: "#FF6B6B",
-};
+export default function MoodGarden() {
+  const [xp, setXp] = useState(getPoints());
+  const [streak, setStreak] = useState(getStreak());
 
-const moodLabels = {
-  very_happy: "Very Happy",
-  happy: "Happy",
-  neutral: "Neutral",
-  sad: "Sad",
-  angry: "Angry",
-};
+  const STAGES = [
+    { name: "Seed", min: 0, max: 100, emoji: "🌱", message: "Your focus is taking root." },
+    { name: "Sprout", min: 100, max: 200, emoji: "🌿", message: "Keep going — growth has begun." },
+    { name: "Young Plant", min: 200, max: 300, emoji: "🪴", message: "Nice growth — you're building focus." },
+    { name: "Blooming", min: 300, max: 400, emoji: "🌸", message: "You’re thriving — focus is blooming!" },
+    { name: "Full Growth", min: 400, max: 500, emoji: "🌳", message: "In full bloom — consistency mastered." },
+  ];
 
-export default function MoodFocusPlaceholder() {
-  const [moodEntries, setMoodEntries] = useState([]);
+  const currentStage = STAGES.find((s) => xp >= s.min && xp < s.max) || STAGES[STAGES.length - 1];
+  const nextStageXp = currentStage.max;
+  const progress = Math.min(((xp - currentStage.min) / (nextStageXp - currentStage.min)) * 100, 100);
 
   useEffect(() => {
-    const fetchMoods = () => {
-      const moods = read("moodEntries") || [];
-      setMoodEntries(moods.slice(0, 10).reverse());
+    const handler = () => {
+      setXp(getPoints());
+      setStreak(getStreak());
     };
-
-    fetchMoods();
-    const interval = setInterval(fetchMoods, 2000);
-    return () => clearInterval(interval);
+    window.addEventListener("gamify:updated", handler);
+    return () => window.removeEventListener("gamify:updated", handler);
   }, []);
 
+  const handleWater = () => {
+    alert("🌊 You watered your plant — stay consistent!");
+  };
+
   return (
-    <div className="bg-white/90 backdrop-blur-md rounded-3xl shadow-2xl p-4">
-      <h2 className="text-xl font-semibold mb-3 text-green-600">
-        Mood Garden
-      </h2>
-      <div className="flex gap-6 overflow-x-auto py-4 items-end">
-        {moodEntries.map((entry, idx) => {
-          const stemHeight = 15 + (entry.focusRating ?? 3) * 8;
-          const color = moodColors[entry.mood] ?? "#C0C0C0";
-
-          return (
-            <div
-              key={idx}
-              className="flex flex-col items-center group"
-              title={`${moodLabels[entry.mood]} | Focus: ${entry.focusRating ?? 3}`}
-            >
-              {/* Flower */}
-              <div
-                className="relative w-8 h-8 mb-1 flex items-center justify-center"
-                style={{ animation: `sway 3s ease-in-out infinite alternate ${idx * 0.2}s` }}
-              >
-                {[...Array(5)].map((_, i) => (
-                  <div
-                    key={i}
-                    className="absolute w-2 h-4 rounded-full"
-                    style={{
-                      backgroundColor: color,
-                      transform: `rotate(${i * 72}deg) translateY(-6px)`,
-                      transformOrigin: "bottom center",
-                    }}
-                  ></div>
-                ))}
-                {/* Center */}
-                <div
-                  className="absolute w-2.5 h-2.5 rounded-full bg-white"
-                ></div>
-              </div>
-
-              {/* Stem */}
-              <div
-                className="w-1 bg-green-500 rounded-full transition-all duration-500"
-                style={{ height: `${stemHeight}px` }}
-              ></div>
-            </div>
-          );
-        })}
+    <div className="bg-gradient-to-br from-pink-50 via-white to-purple-50 rounded-3xl shadow-lg p-6 border border-white/60 backdrop-blur-sm transition hover:shadow-xl">
+      <div className="flex items-center justify-between mb-2">
+        <div>
+          <h2 className="text-lg font-semibold text-gray-700">Mood Garden</h2>
+          <p className="text-xs text-gray-400">Stage {STAGES.indexOf(currentStage) + 1}/5</p>
+        </div>
+        <p className="text-sm text-gray-500">Streak: <span className="font-semibold text-purple-600">{streak} day{streak !== 1 ? "s" : ""}</span></p>
       </div>
 
-      <style>{`
-        @keyframes sway {
-          0% { transform: rotate(0deg); }
-          50% { transform: rotate(4deg); }
-          100% { transform: rotate(-4deg); }
-        }
-      `}</style>
+      <div className="flex items-center gap-5 mt-3">
+        {/* XP Progress Circle */}
+        <div className="relative w-24 h-24">
+          <svg width="100" height="100" className="transform -rotate-90">
+            <circle cx="50" cy="50" r="40" stroke="#eee" strokeWidth="8" fill="transparent" />
+            <circle
+              cx="50"
+              cy="50"
+              r="40"
+              stroke="url(#grad1)"
+              strokeWidth="8"
+              strokeLinecap="round"
+              fill="transparent"
+              strokeDasharray="251.2"
+              strokeDashoffset={251.2 - (progress / 100) * 251.2}
+              className="transition-all duration-700"
+            />
+            <defs>
+              <linearGradient id="grad1" x1="0" x2="1">
+                <stop offset="0%" stopColor="#ff80bf" />
+                <stop offset="100%" stopColor="#8b5cf6" />
+              </linearGradient>
+            </defs>
+          </svg>
+          <div className="absolute inset-0 flex items-center justify-center text-3xl">{currentStage.emoji}</div>
+        </div>
+
+        {/* Info */}
+        <div>
+          <h3 className="text-xl font-semibold text-gray-800">{currentStage.name}</h3>
+          <p className="text-sm text-gray-500 mb-1">
+            {xp} XP <span className="text-gray-400">/ Next: {nextStageXp} XP</span>
+          </p>
+          <p className="text-sm text-gray-600 italic">{currentStage.message}</p>
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-center justify-between">
+        <button
+          onClick={handleWater}
+          className="text-sm bg-white border border-purple-200 rounded-full px-3 py-1 shadow-sm hover:shadow-md transition flex items-center gap-1"
+        >
+          💧 Water
+        </button>
+        <div className="text-xs text-gray-400 italic">Your focus blossoms with every mindful task 🌸</div>
+      </div>
     </div>
   );
 }

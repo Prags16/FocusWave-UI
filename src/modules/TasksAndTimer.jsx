@@ -1,74 +1,100 @@
 import React, { useEffect, useRef, useState } from "react";
-
-/**
- * TasksAndTimer.jsx
- * - Add Task input + button
- * - Persist tasks in localStorage (key = "tasks")
- * - Check/uncheck tasks (completedAt stored)
- * - Simple Pomodoro timer (25m default), start/pause/reset
- * - When a pomodoro completes, push a session into localStorage (key = "pomodoroSessions")
- * - When task completed or session finished, update gamification in localStorage (simple points + streak)
- */
-
-// simple storage helpers (local-only)
-const read = (key, fallback) => {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
-};
-const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
-const push = (key, item) => {
-  const arr = read(key, []);
-  arr.unshift(item);
-  write(key, arr);
-  return arr;
-};
-
-// gamification updater (points & streak)
-const updateGamificationOnActivity = (points = 0) => {
-  const key = "gamification";
-  const g = read(key, { points: 0, streakDays: 0, lastCompletedDate: null, badges: [] });
-  g.points = (g.points || 0) + points;
-
-  const today = new Date().toISOString().slice(0, 10);
-  if (g.lastCompletedDate === today) {
-    // already counted today
-  } else {
-    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-    if (g.lastCompletedDate === yesterday) g.streakDays = (g.streakDays || 0) + 1;
-    else g.streakDays = 1;
-    g.lastCompletedDate = today;
-  }
-
-  if (g.points >= 100 && !g.badges.includes("100-points")) g.badges.push("100-points");
-  write(key, g);
-};
-
-// unique id
-const uid = () => `${Date.now()}-${Math.floor(Math.random() * 10000)}`;
+import {
+  fetchTasks,
+  createTask,
+  updateTask,
+  deleteTaskReq,
+  pushPomodoroToTask,
+  pushPomodoroGlobal,
+  gamifyAction,
+} from "../utils/api";
 
 export default function TasksAndTimer() {
-  const [tasks, setTasks] = useState(() => read("tasks", [
-    { id: uid(), text: "Complete DSA practice", done: false, createdAt: Date.now() },
-    { id: uid(), text: "Work on Mood Input module", done: false, createdAt: Date.now() },
-  ]));
-
+  const [tasks, setTasks] = useState([]);
   const [newTaskText, setNewTaskText] = useState("");
-  const [timer, setTimer] = useState(() => read("pomodoroDefault", 25 * 60)); // seconds
+  const [timer, setTimer] = useState(25 * 60); // 25 minutes default
   const [isRunning, setIsRunning] = useState(false);
 
   const timerRef = useRef(null);
   const sessionStartRef = useRef(null);
+  const currentTaskIdRef = useRef(null); // optional: which task we’re timing
 
-  // persist tasks whenever they change
+  // Load tasks from backend on mount
   useEffect(() => {
-    write("tasks", tasks);
-  }, [tasks]);
+    (async () => {
+      try {
+        const taskList = await fetchTasks();
+        setTasks(Array.isArray(taskList) ? taskList : []);
+      } catch (err) {
+        console.error("Error fetching tasks:", err);
+      }
+    })();
+  }, []);
 
-  // countdown effect
+  // Add new task
+  const addTask = async () => {
+    const text = newTaskText.trim();
+    if (!text) return;
+    try {
+      const payload = { title: text };
+      const created = await createTask(payload);
+      setTasks((prev) => [created, ...prev]);
+      setNewTaskText("");
+    } catch (err) {
+      console.error("Error creating task:", err);
+    }
+  };
+
+  // Toggle completion
+  const toggleTask = async (task) => {
+    const newStatus = task.status === "completed" ? "pending" : "completed";
+    try {
+      const updated = await updateTask(task._id || task.id, {
+        status: newStatus,
+      });
+      setTasks((prev) =>
+        prev.map((t) => (t._id === updated._id ? updated : t))
+      );
+
+      if (newStatus === "completed") {
+        await gamifyAction({ type: "point", value: 10, reason: "task_completed" });
+      }
+    } catch (err) {
+      console.error("Error toggling task:", err);
+    }
+  };
+
+  // Delete task
+  const deleteTask = async (id) => {
+    try {
+      await deleteTaskReq(id);
+      setTasks((prev) => prev.filter((t) => t._id !== id));
+    } catch (err) {
+      console.error("Error deleting task:", err);
+    }
+  };
+
+  // Timer logic
+  const startTimer = (taskId = null) => {
+    sessionStartRef.current = Date.now();
+    currentTaskIdRef.current = taskId;
+    setIsRunning(true);
+  };
+
+  const pauseTimer = () => {
+    setIsRunning(false);
+    clearInterval(timerRef.current);
+  };
+
+  const resetTimer = () => {
+    setIsRunning(false);
+    clearInterval(timerRef.current);
+    setTimer(25 * 60);
+    sessionStartRef.current = null;
+    currentTaskIdRef.current = null;
+  };
+
+  // Countdown + pomodoro save on finish
   useEffect(() => {
     if (isRunning) {
       timerRef.current = setInterval(() => {
@@ -76,23 +102,35 @@ export default function TasksAndTimer() {
           if (t <= 1) {
             clearInterval(timerRef.current);
             setIsRunning(false);
-            // session complete
-            const end = Date.now();
-            const duration = sessionStartRef.current ? Math.round((end - sessionStartRef.current) / 1000) : 25 * 60;
-            const session = {
-              id: uid(),
-              start: sessionStartRef.current || end - duration * 1000,
-              end,
-              durationSec: duration,
-              createdAt: Date.now(),
-            };
-            push("pomodoroSessions", session);
-            updateGamificationOnActivity(5); // +5 points for finishing a pomodoro
-            // reset timer to default (25min)
-            const defaultSec = read("pomodoroDefault", 25 * 60);
-            setTimer(defaultSec);
+            (async () => {
+              const end = Date.now();
+              const duration = sessionStartRef.current
+                ? Math.round((end - sessionStartRef.current) / 1000)
+                : 25 * 60;
+              const payload = {
+                start: new Date(sessionStartRef.current).toISOString(),
+                end: new Date(end).toISOString(),
+                durationSec: duration,
+              };
+
+              try {
+                if (currentTaskIdRef.current) {
+                  await pushPomodoroToTask(currentTaskIdRef.current, payload);
+                } else {
+                  await pushPomodoroGlobal(payload);
+                }
+                await gamifyAction({
+                  type: "point",
+                  value: 5,
+                  reason: "pomodoro_completed",
+                });
+              } catch (err) {
+                console.error("Error recording pomodoro:", err);
+              }
+            })();
             sessionStartRef.current = null;
-            // optionally: prompt for focus rating - implement later
+            currentTaskIdRef.current = null;
+            return 25 * 60;
           }
           return Math.max(t - 1, 0);
         });
@@ -101,45 +139,7 @@ export default function TasksAndTimer() {
     return () => clearInterval(timerRef.current);
   }, [isRunning]);
 
-  // Add a new task
-  const addTask = () => {
-    const text = newTaskText.trim();
-    if (!text) return;
-    const t = { id: uid(), text, done: false, createdAt: Date.now() };
-    setTasks((prev) => [t, ...prev]);
-    setNewTaskText("");
-  };
-
-  // toggle task done/undone
-  const toggleTask = (id) => {
-    setTasks((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        const done = !t.done;
-        // if newly completed, award points
-        if (done && !t.done) updateGamificationOnActivity(10); // +10 points per task
-        return { ...t, done, completedAt: done ? Date.now() : null };
-      })
-    );
-  };
-
-  const startTimer = () => {
-    sessionStartRef.current = Date.now();
-    setIsRunning(true);
-  };
-  const pauseTimer = () => {
-    setIsRunning(false);
-    clearInterval(timerRef.current);
-  };
-  const resetTimer = () => {
-    setIsRunning(false);
-    clearInterval(timerRef.current);
-    const defaultSec = read("pomodoroDefault", 25 * 60);
-    setTimer(defaultSec);
-    sessionStartRef.current = null;
-  };
-
-  // formatting
+  // Time format (MM:SS)
   const formatTime = (s) => {
     const m = Math.floor(s / 60).toString().padStart(2, "0");
     const sec = (s % 60).toString().padStart(2, "0");
@@ -149,8 +149,12 @@ export default function TasksAndTimer() {
   return (
     <div className="bg-white/95 backdrop-blur-md rounded-2xl shadow-lg p-4 min-h-[300px]">
       <div className="flex items-center justify-between mb-4">
-        <h2 className="text-xl font-semibold text-indigo-600">Tasks & Pomodoro</h2>
-        <div className="text-sm text-gray-500">Points & streak update automatically</div>
+        <h2 className="text-xl font-semibold text-indigo-600">
+          Tasks & Pomodoro
+        </h2>
+        <div className="text-sm text-gray-500">
+          Points & streak update automatically
+        </div>
       </div>
 
       {/* Add Task */}
@@ -158,7 +162,7 @@ export default function TasksAndTimer() {
         <input
           value={newTaskText}
           onChange={(e) => setNewTaskText(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") addTask(); }}
+          onKeyDown={(e) => e.key === "Enter" && addTask()}
           placeholder="New task (press Enter or click Add)"
           className="flex-1 p-2 border border-gray-200 rounded-md focus:ring-2 focus:ring-indigo-200"
         />
@@ -173,22 +177,44 @@ export default function TasksAndTimer() {
       {/* Task list */}
       <div className="max-h-36 overflow-auto mb-4">
         {tasks.length === 0 ? (
-          <div className="text-sm text-gray-400">No tasks yet — add your first task.</div>
+          <div className="text-sm text-gray-400">
+            No tasks yet — add your first task.
+          </div>
         ) : (
           <ul className="space-y-2">
             {tasks.map((t) => (
-              <li key={t.id} className="flex items-center justify-between">
+              <li
+                key={t._id || t.id}
+                className="flex items-center justify-between border-b border-gray-100 pb-1"
+              >
                 <label className="flex items-center gap-3">
                   <input
                     type="checkbox"
-                    checked={!!t.done}
-                    onChange={() => toggleTask(t.id)}
+                    checked={t.status === "completed"}
+                    onChange={() => toggleTask(t)}
                     className="h-5 w-5 accent-indigo-500"
                   />
-                  <span className={t.done ? "line-through text-gray-400" : ""}>{t.text}</span>
+                  <span
+                    className={t.status === "completed" ? "line-through text-gray-400" : ""}
+                  >
+                    {t.title || t.text}
+                  </span>
                 </label>
-                <div className="text-xs text-gray-400">
-                  {t.done ? "Done" : ""}
+                <div className="flex items-center gap-2 text-xs text-gray-400">
+                  {t.status === "completed" && <span>Done</span>}
+                  <button
+                    onClick={() => startTimer(t._id)}
+                    className="bg-indigo-100 px-2 py-1 rounded text-sm"
+                  >
+                    Focus
+                  </button>
+                  <button
+                    onClick={() => deleteTask(t._id)}
+                    className="text-red-500 hover:text-red-700 text-sm"
+                    title="Delete task"
+                  >
+                    🗑️
+                  </button>
                 </div>
               </li>
             ))}
@@ -206,7 +232,10 @@ export default function TasksAndTimer() {
           >
             {isRunning ? "Pause" : "Start"}
           </button>
-          <button onClick={resetTimer} className="bg-gray-200 px-3 py-1 rounded-md">
+          <button
+            onClick={resetTimer}
+            className="bg-gray-200 px-3 py-1 rounded-md"
+          >
             Reset
           </button>
         </div>
